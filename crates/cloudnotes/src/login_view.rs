@@ -1,223 +1,417 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cloudnotes_core::Session;
+use cloudnotes_core::{NotesError, QrLoginFlow, QrPoll, Session};
 use gpui_kit::component::{
-    ActiveTheme, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
+    ActiveTheme, Icon, IconName, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    spinner::Spinner,
+    v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window, black, div, prelude::FluentBuilder as _, px, white,
 };
-use gpui_webview::WebView;
-
-const LOGIN_URL: &str = "https://cloud.huawei.com/";
 
 pub enum LoginEvent {
     Authenticated(Session),
 }
 
-/// Shows the Huawei Cloud login page in an embedded WebView and watches the
-/// WebView cookie jar until `loginID` + `token` are present.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginState {
+    Starting,
+    Waiting,
+    Scanned,
+    Completing,
+    Expired,
+    Error,
+}
+
+/// A QR matrix including a 4-module quiet zone.
+struct QrMatrix {
+    size: usize,
+    modules: Vec<bool>,
+}
+
+impl QrMatrix {
+    fn from_text(text: &str) -> Result<Self, String> {
+        const QUIET_ZONE: usize = 4;
+        let code = qrcode::QrCode::new(text.as_bytes()).map_err(|error| error.to_string())?;
+        let width = code.width();
+        let colors = code.to_colors();
+        let size = width + QUIET_ZONE * 2;
+        let mut modules = vec![false; size * size];
+        for y in 0..width {
+            for x in 0..width {
+                if colors[y * width + x] == qrcode::types::Color::Dark {
+                    modules[(y + QUIET_ZONE) * size + (x + QUIET_ZONE)] = true;
+                }
+            }
+        }
+        Ok(Self { size, modules })
+    }
+}
+
+/// Huawei ID login screen rendered natively: it requests the QR content via
+/// `DimensionalCode/getqrInfo`, renders the QR with GPUI, polls the scan state
+/// and finishes the CAS + OAuth exchanges in the background.
 pub struct LoginView {
-    webview: Option<Entity<WebView>>,
+    flow: Arc<Mutex<QrLoginFlow>>,
+    qr: Option<QrMatrix>,
+    state: LoginState,
+    error: Option<SharedString>,
     message: Option<SharedString>,
-    load_error: Option<SharedString>,
-    _poll_task: Option<gpui_kit::Task<()>>,
+    task: Option<Task<()>>,
 }
 
 impl EventEmitter<LoginEvent> for LoginView {}
 
 impl LoginView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, message: Option<String>) -> Self {
-        let builder = wry::WebViewBuilder::new()
-            .with_url(LOGIN_URL)
-            .with_navigation_handler(|_| true);
-        let (webview, load_error) = match WebView::build(builder, window, cx) {
-            Ok(view) => (Some(cx.new(|_| view)), None),
-            Err(error) => (None, Some(error.to_string().into())),
-        };
+    pub fn new(_window: &mut Window, _cx: &mut Context<Self>, message: Option<String>) -> Self {
         Self {
-            webview,
+            flow: Arc::new(Mutex::new(QrLoginFlow::new())),
+            qr: None,
+            state: LoginState::Starting,
+            error: None,
             message: message.map(Into::into),
-            load_error,
-            _poll_task: None,
+            task: None,
         }
     }
 
-    /// Start watching for the auth cookies. Call after the view entity exists.
-    pub fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.webview.is_none() {
-            return;
-        }
+    /// Request a fresh QR code and start polling. Called after the entity has
+    /// been created, and again when the user refreshes an expired QR.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.state = LoginState::Starting;
+        self.qr = None;
+        self.error = None;
+        self.message = None;
+        cx.notify();
+
+        let flow = self.flow.clone();
         let task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(700))
-                    .await;
-                let found = this.update(cx, |this, cx| {
-                    let webview = this.webview.as_ref()?;
-                    let cookies = webview.read(cx).raw().cookies().ok()?;
-                    let session = session_from_cookies(&cookies);
-                    session.is_authenticated().then_some(session)
-                });
-                match found {
-                    Ok(Some(session)) => {
-                        let _ =
-                            this.update(cx, |_, cx| cx.emit(LoginEvent::Authenticated(session)));
-                        break;
+            let start_result = cx
+                .background_spawn({
+                    let flow = flow.clone();
+                    async move {
+                        let mut guard = flow
+                            .lock()
+                            .map_err(|_| NotesError::Login("内部状态锁失败".to_string()))?;
+                        guard.start()
                     }
-                    Ok(None) => {}
-                    Err(_) => break,
+                })
+                .await;
+            let start = match start_result {
+                Ok(start) => start,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.state = LoginState::Error;
+                        this.error = Some(error.to_string().into());
+                        cx.notify();
+                    });
+                    return;
                 }
+            };
+
+            let matrix = match QrMatrix::from_text(&start.qr_content) {
+                Ok(matrix) => matrix,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.state = LoginState::Error;
+                        this.error = Some(format!("无法生成二维码：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let shown = this
+                .update(cx, |this, cx| {
+                    this.qr = Some(matrix);
+                    this.state = LoginState::Waiting;
+                    cx.notify();
+                })
+                .is_ok();
+            if !shown {
+                return;
+            }
+
+            loop {
+                let poll_result = cx
+                    .background_spawn({
+                        let flow = flow.clone();
+                        async move {
+                            let guard = flow
+                                .lock()
+                                .map_err(|_| NotesError::Login("内部状态锁失败".to_string()))?;
+                            guard.poll()
+                        }
+                    })
+                    .await;
+                match poll_result {
+                    Ok(QrPoll::Waiting) => {
+                        let keep = this
+                            .update(cx, |this, cx| {
+                                if this.state != LoginState::Waiting {
+                                    this.state = LoginState::Waiting;
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !keep {
+                            return;
+                        }
+                    }
+                    Ok(QrPoll::Scanned) => {
+                        let keep = this
+                            .update(cx, |this, cx| {
+                                if this.state != LoginState::Scanned {
+                                    this.state = LoginState::Scanned;
+                                    cx.notify();
+                                }
+                            })
+                            .is_ok();
+                        if !keep {
+                            return;
+                        }
+                    }
+                    Ok(QrPoll::Expired) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.state = LoginState::Expired;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(QrPoll::Confirmed(confirmed)) => {
+                        let completing = this
+                            .update(cx, |this, cx| {
+                                this.state = LoginState::Completing;
+                                cx.notify();
+                            })
+                            .is_ok();
+                        if !completing {
+                            return;
+                        }
+                        let complete_result = cx
+                            .background_spawn({
+                                let flow = flow.clone();
+                                async move {
+                                    let mut guard = flow.lock().map_err(|_| {
+                                        NotesError::Login("内部状态锁失败".to_string())
+                                    })?;
+                                    guard.complete(&confirmed)
+                                }
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| match complete_result {
+                            Ok(session) => cx.emit(LoginEvent::Authenticated(session)),
+                            Err(error) => {
+                                this.state = LoginState::Error;
+                                this.error = Some(error.to_string().into());
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.state = LoginState::Error;
+                            this.error = Some(error.to_string().into());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1000))
+                    .await;
             }
         });
-        self._poll_task = Some(task);
+        self.task = Some(task);
     }
 
-    fn reload_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(webview) = &self.webview {
-            webview.update(cx, |webview, _| webview.load_url(LOGIN_URL));
-        }
-    }
-}
-
-/// Merge cookies from the WebView. When a cookie name exists for several
-/// Huawei domains, the one for `cloud.huawei.com` wins.
-fn session_from_cookies(cookies: &[impl CookieLike]) -> Session {
-    let mut entries: Vec<(u8, String, String)> = Vec::new();
-    for cookie in cookies {
-        let domain = cookie.domain().unwrap_or_default().trim_start_matches('.');
-        let priority = if domain == "cloud.huawei.com" {
-            3
-        } else if domain.ends_with(".cloud.huawei.com") {
-            2
-        } else if domain.ends_with("huawei.com") {
-            1
-        } else {
-            0
+    fn render_qr(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(matrix) = &self.qr else {
+            return div().into_any_element();
         };
-        if priority == 0 {
-            continue;
+        // QR modules are raster data; whole physical pixels keep edges crisp
+        // so phones can scan the code reliably at any display scale.
+        let scale = window.scale_factor();
+        let cell = px((6.0 * scale).round() / scale);
+        let dark = black();
+        let light = white();
+        let rows: Vec<AnyElement> = matrix
+            .modules
+            .chunks(matrix.size)
+            .map(|row| {
+                h_flex()
+                    .gap_0()
+                    .children(row.iter().map(|&is_dark| {
+                        div()
+                            .w(cell)
+                            .h(cell)
+                            .bg(if is_dark { dark } else { light })
+                            .into_any_element()
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .p_4()
+            .rounded(cx.theme().radius_lg)
+            .bg(light)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(v_flex().gap_0().children(rows))
+            .into_any_element()
+    }
+
+    fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.state {
+            LoginState::Starting => v_flex()
+                .items_center()
+                .gap_3()
+                .child(Spinner::new())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("正在获取二维码…"),
+                )
+                .into_any_element(),
+            LoginState::Waiting | LoginState::Scanned => {
+                let status = if self.state == LoginState::Scanned {
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_color(cx.theme().primary)
+                        .child(Icon::new(IconName::CircleCheck).small())
+                        .child(div().text_sm().child("已扫码，请在手机上确认登录"))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(IconName::CircleUser).small())
+                        .child(div().text_sm().child("打开华为手机「扫一扫」扫描二维码"))
+                        .into_any_element()
+                };
+                v_flex()
+                    .items_center()
+                    .gap_4()
+                    .child(self.render_qr(window, cx))
+                    .child(status)
+                    .child(
+                        Button::new("refresh-qr")
+                            .ghost()
+                            .small()
+                            .label("刷新二维码")
+                            .on_click(cx.listener(|this, _, _window, cx| this.start(cx))),
+                    )
+                    .into_any_element()
+            }
+            LoginState::Completing => v_flex()
+                .items_center()
+                .gap_3()
+                .child(Spinner::new())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("已确认，正在完成登录…"),
+                )
+                .into_any_element(),
+            LoginState::Expired => v_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size_8()
+                        .text_color(cx.theme().warning),
+                )
+                .child(div().text_base().child("二维码已过期"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("请刷新后使用手机重新扫描"),
+                )
+                .child(
+                    Button::new("renew-qr")
+                        .primary()
+                        .label("刷新二维码")
+                        .on_click(cx.listener(|this, _, _window, cx| this.start(cx))),
+                )
+                .into_any_element(),
+            LoginState::Error => v_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size_8()
+                        .text_color(cx.theme().danger),
+                )
+                .child(div().text_base().child("登录失败"))
+                .child(
+                    div()
+                        .max_w_96()
+                        .text_center()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.error.clone().unwrap_or_else(|| "请稍后重试".into())),
+                )
+                .child(
+                    Button::new("retry-qr")
+                        .outline()
+                        .label("重试")
+                        .on_click(cx.listener(|this, _, _window, cx| this.start(cx))),
+                )
+                .into_any_element(),
         }
-        entries.push((
-            priority,
-            cookie.name().to_string(),
-            cookie.value().to_string(),
-        ));
-    }
-    entries.sort_by_key(|(priority, _, _)| *priority);
-    Session::from_pairs(entries.into_iter().map(|(_, name, value)| (name, value)))
-}
-
-/// Minimal view of `cookie::Cookie` so this module does not depend on the
-/// exact cookie crate version used by wry.
-trait CookieLike {
-    fn name(&self) -> &str;
-    fn value(&self) -> &str;
-    fn domain(&self) -> Option<&str>;
-}
-
-impl CookieLike for cookie::Cookie<'static> {
-    fn name(&self) -> &str {
-        self.name()
-    }
-
-    fn value(&self) -> &str {
-        self.value()
-    }
-
-    fn domain(&self) -> Option<&str> {
-        self.domain()
     }
 }
 
 impl Render for LoginView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_reload = self.webview.is_some();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
+            .items_center()
+            .justify_center()
+            .gap_6()
+            .px_8()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
                 v_flex()
-                    .flex_none()
-                    .px_6()
-                    .py_4()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .child("云空间备忘录"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("请在下方页面登录华为账号，推荐使用扫码登录"),
-                                    ),
-                            )
-                            .when(can_reload, |this| {
-                                this.child(
-                                    Button::new("reload-login")
-                                        .ghost()
-                                        .small()
-                                        .label("重新加载")
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.reload_page(cx)),
-                                        ),
-                                )
-                            }),
-                    )
-                    .when_some(self.message.clone(), |this, message| {
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .rounded(cx.theme().radius)
-                                .bg(cx.theme().danger.opacity(0.1))
-                                .text_color(cx.theme().danger)
-                                .child(div().text_sm().child(message)),
-                        )
-                    }),
-            )
-            .child(match (&self.webview, &self.load_error) {
-                (Some(webview), _) => div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(webview.clone())
-                    .into_any_element(),
-                (None, Some(error)) => v_flex()
-                    .flex_1()
                     .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .px_8()
+                    .gap_2()
                     .child(
                         div()
-                            .text_base()
+                            .text_2xl()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("无法加载登录页面"),
+                            .child("云空间备忘录"),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(error.clone()),
-                    )
-                    .into_any_element(),
-                (None, None) => div().into_any_element(),
+                            .child("使用华为账号扫码登录，登录态仅保存在本机"),
+                    ),
+            )
+            .when_some(self.message.clone(), |this, message| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .px_4()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().danger.opacity(0.1))
+                        .text_color(cx.theme().danger)
+                        .child(Icon::new(IconName::Info).small())
+                        .child(div().text_sm().child(message)),
+                )
             })
+            .child(self.render_panel(window, cx))
     }
 }

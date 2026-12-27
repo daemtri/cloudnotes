@@ -16,8 +16,8 @@ enum Screen {
     Notes(Entity<NotesView>),
 }
 
-/// Application shell: owns the active screen and swaps between the embedded
-/// login WebView and the notes workspace.
+/// Application shell: owns the active screen and swaps between the QR login
+/// view and the notes workspace.
 pub struct AppView {
     screen: Screen,
     _subscriptions: Vec<Subscription>,
@@ -105,7 +105,7 @@ fn create_login_screen(
             this.on_login_event(event, window, cx);
         },
     );
-    login.update(cx, |login, cx| login.start_polling(cx));
+    login.update(cx, |login, cx| login.start(cx));
     (Screen::Login(login), subscription)
 }
 

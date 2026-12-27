@@ -1,12 +1,13 @@
 # 云空间备忘录（cloudnotes）
 
-基于华为云空间 Web API 的原生 Windows 桌面备忘录客户端，使用 Rust + gpui-kit 1.1 + gpui-webview 1.1 实现。
+基于华为云空间 Web API 的原生 Windows 桌面备忘录客户端，使用 Rust + gpui-kit 1.1 实现，不依赖 WebView。
 
 接口分析见 [docs/huawei-cloud-notes-api.md](docs/huawei-cloud-notes-api.md)。
 
 ## 功能
 
-- 内嵌 WebView 打开华为云空间登录页，扫码登录后自动读取 Cookie 并进入笔记列表
+- 原生二维码登录：直接调用华为账号接口获取二维码并在 GPUI 中绘制，轮询扫码状态，完成 CAS + OAuth 换取会话，全程无 WebView
+- 二维码过期自动提示刷新；扫码后自动进入备忘录
 - 会话保存在 Windows 凭据管理器（由 DPAPI 保护）；登录过期（401 / 被踢下线）自动回到登录页
 - 三栏布局：左侧分类（全部笔记、我的收藏、各分类、未分类 + 数量），中间笔记列表（搜索、新建、收藏标记），右侧标题/正文编辑
 - 读取全部笔记，支持本地搜索与分类筛选；按置顶、修改时间排序
@@ -25,25 +26,25 @@
 
 ## 构建与运行
 
-需要 Rust（edition 2024）与 Windows WebView2 Runtime（Windows 11 自带）。
+需要 Rust（edition 2024）。
 
 ```powershell
 cargo run -p cloudnotes
 ```
 
-首次启动显示登录页，在登录页切换到「扫码登录」后用华为手机扫码即可；之后启动会直接进入备忘录。仓库根目录：
+首次启动显示二维码，用华为手机「扫一扫」并确认登录即可；之后启动会直接进入备忘录。仓库根目录：
 
 ```
 crates/
-  notes-core/    API 客户端、Cookie/CSRF 状态、笔记模型、正文解析与构造（可单测）
-  cloudnotes/    gpui-kit 界面：登录 WebView、三栏备忘录界面、凭据存储
+  notes-core/    API 客户端、登录流程、Cookie/CSRF 状态、笔记模型、正文解析与构造（可单测）
+  cloudnotes/    gpui-kit 界面：原生二维码登录、三栏备忘录界面、凭据存储
 docs/            华为云空间备忘录 API 分析
 ```
 
 ## 测试
 
 ```powershell
-cargo test -p cloudnotes-core   # 19 个单元测试：正文格式、Cookie/CSRF、响应映射、排序/筛选模型
+cargo test -p cloudnotes-core   # 22 个单元测试：登录流程解析、正文格式、Cookie/CSRF、响应映射、排序/筛选模型
 cargo test -p cloudnotes        # 含 Windows 凭据管理器存取往返测试
 ```
 

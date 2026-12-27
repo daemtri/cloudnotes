@@ -38,7 +38,7 @@ loginID, token, userId, JSESSIONID, CSRFToken, shareToken
 | 仅 `loginID` / 仅 `token` / 仅 `userId` / 仅 `CSRFToken`+`shareToken` | 返回登录页 HTML，不是 JSON |
 | 无 Cookie | 401，空响应体 |
 
-注意：`loginID`、`token`、`userId`、`JSESSIONID` 是 HttpOnly，`document.cookie` 读不到；原生客户端需要从 WebView CookieJar 或完整请求 `Cookie` 头获取。
+注意：`loginID`、`token`、`userId`、`JSESSIONID` 是 HttpOnly，`document.cookie` 读不到；原生客户端可通过第 7 节的二维码登录接口直接获取完整会话 Cookie（本仓库的 `notes-core::QrLoginFlow` 已实现），也可以从浏览器复制完整 `Cookie` 头。
 
 ### 1.2 请求头（写接口推荐全带）
 
@@ -703,11 +703,10 @@ notetag/query (startCursor=26372)
 
 ### 5.1 鉴权方案
 
-1. **推荐（体验最好）**：应用内嵌 WebView 打开华为账号登录页，用户扫码登录后，从 WebView CookieJar 读取 `cloud.huawei.com` 的 `loginID`、`token`、`userId`、`JSESSIONID`、`CSRFToken`、`shareToken` 等 Cookie，存入应用自己的 CookieJar（落盘需加密，如 Windows DPAPI）。
-   - 登录 iframe 地址（登录后跳回）：`https://id1.cloud.huawei.com/CAS/portal/cloudIframeLogin.html?...`，成功入口是 `https://cloud.huawei.com/others/login.action`。
-   - 登录态过期（401）时清除本地 Cookie，重新拉起登录。
-2. **MVP 备用**：让用户从浏览器 DevTools 复制完整 `Cookie` 头（注意需要包含 HttpOnly 的 `loginID`/`token`，`document.cookie` 不完整），粘贴进应用。实现快，但体验一般。
-3. 直接 HTTP 实现华为账号 QR 登录需要逆向 CAS 的二维码/轮询/确认接口，目前**未提取**；如需要可以继续分析。密码登录可能触发验证码/二次验证，不建议。
+1. **推荐（已实现）**：纯 HTTP 二维码登录，不需要 WebView。流程见第 7 节：`getPageInfo → getqrInfo → 本地渲染二维码 → 轮询 DimensionalCode/async → codeRemoteLogin → CAS 回调 → OAuth AJAX → /homeTransit 最终 Cookie`。本仓库 `crates/notes-core/src/login.rs` 的 `QrLoginFlow` 完整实现了该流程，登录成功后得到 `loginID`、`token`、`userId`、`isLogin`、`CSRFToken` 等 Cookie，存入 Windows 凭据管理器（DPAPI 保护）。
+   - 登录态过期（401 / 被踢下线）时清除本地 Cookie，重新显示二维码登录页。
+2. **备用**：让用户从浏览器 DevTools 复制完整 `Cookie` 头（需要包含 HttpOnly 的 `loginID`/`token`，`document.cookie` 不完整），粘贴进应用。
+3. 密码登录可能触发验证码/二次验证，不建议。
 
 ### 5.2 HTTP 客户端封装
 
@@ -788,3 +787,222 @@ notetag/query (startCursor=26372)
 | `/notepad/note/etags`、`notetag/*` 写、`task/*`、回收站/置顶 | 仅 JS 静态分析，未写入验证 |
 
 敏感数据（Cookie、真实笔记内容）仅保存在临时分析目录，未写入本仓库。
+
+---
+
+## 7. 二维码登录 API（已实测，无需 WebView）
+
+完整流程已通过真实扫码验证：二维码 → 手机确认 → 换取云空间会话 Cookie → `notetag/query` 返回 200。实现见 `crates/notes-core/src/login.rs`。
+
+涉及域名：
+
+- `id1.cloud.huawei.com`：CAS 登录页参数、二维码、CAS 回调、codeRemoteLogin
+- `oauth-login.cloud.huawei.com` / `oauth-login1.cloud.huawei.com`：OAuth 授权 SPA 的 AJAX 接口
+- `cloud.huawei.com`：最终会话 Cookie 与笔记接口
+
+通用约定：`User-Agent` 用桌面 Chrome；`POST` 请求头 `Content-Type: application/x-www-form-urlencoded`；请求体是 URL 编码的表单；除最终跳转用 `GET` 外均为 `POST`。Cookie 按名字维护即可，但二维码阶段（`/DimensionalCode/*`）的 `JSESSIONID` 与 CAS 会话的 `JSESSIONID` 同名不同 Path，**需要分成两个 Cookie 容器**：一个给二维码/轮询用，一个给 CAS/回调/OAuth 用。
+
+### 7.1 获取页面参数 `getPageInfo`
+
+```
+POST https://id1.cloud.huawei.com/CAS/IDM_W/ajaxHandler/login/getPageInfo?reflushCode=<random>&cVersion=UP_CAS_6.26.4.100_blue
+```
+
+表单字段：
+
+```
+reqClientType=1&loginChannel=1000002&clientID=4805300&lang=zh-cn&languageCode=zh-cn
+&loginUrl=https%3A%2F%2Fcloud.huawei.com%3A443%2Fothers%2Flogin.action
+&service=https%3A%2F%2Fcloud.huawei.com%3A443%2Fothers%2Flogin.action
+&scenesType=0&scope=https%3A%2F%2Fwww.huawei.com%2Fauth%2Faccount%2Fpwdlowlogin
+&pageName=login&interfaceName=login%2FgetPageInfo&supportHarmonyTheme=false&regionCode=cn
+```
+
+响应（截取关键字段）：
+
+```json
+{
+  "isSuccess": 1,
+  "pageToken": "<64位十六进制>",
+  "pageTokenKey": "<64位十六进制>",
+  "localInfo": {
+    "getqrContent": "https://id1.cloud.huawei.com/DimensionalCode/getqrInfo?appID=com.huawei.hwidweb&loginChannel=7000700&reqClientType=700&confirmFlag=1&version=40200&appBrand=HUAWEI",
+    "asyncURL": "https://id1.cloud.huawei.com/DimensionalCode/async?version=40200",
+    "loginUrl": "https://cloud.huawei.com:443/others/login.action",
+    "service": "https://cloud.huawei.com:443/others/login.action",
+    "reqClientType": "1", "loginChannel": "1000002", "clientID": "4805300",
+    "lang": "zh-cn", "regionCode": "cn"
+  }
+}
+```
+
+响应 `Set-Cookie`（存入 CAS Cookie 容器）：`CAS_THEME_NAME=red`、`JSESSIONID=...; Path=/CAS`、`VERSION_NO=UP_CAS_6.26.4.100_blue`。
+
+### 7.2 获取二维码 `getqrInfo`
+
+```
+POST <localInfo.getqrContent>&reflushCode=<random>
+```
+
+表单字段：
+
+```
+appID=com.huawei.hwidweb&confirmFlag=1&version=40200&reqClientType=700
+&loginChannel=7000700&appBrand=HUAWEI&deviceID=<64位随机hex>&deviceType=7
+```
+
+Cookie：CAS 容器 + `hwid_cas_sid=<deviceID>; sid=<deviceID>`。
+
+响应：
+
+```json
+{
+  "content": "https://id1.cloud.huawei.com/qrcode/login.jsp?loginChannel=7000700&reqClientType=700&qRCode=QrCode_xxx&qrSiteID=1&familySharing=0&appBrand=HUAWEI",
+  "qrCode": "QrCode_xxx",
+  "qrToken": "<32位>",
+  "expiredTime": "1798370347574",
+  "qrCodeCreateTime": "1798370166574",
+  "sessionID": "...",
+  "version": "40200"
+}
+```
+
+- 把 `content` 作为二维码内容本地渲染即可，二维码有效期约 180 秒。
+- 响应 `Set-Cookie`（存入二维码 Cookie 容器，**不要**混入 CAS 容器）：`JSESSIONID`、`qRCode`、`qrCodeCreateTime`、`expiredTime`、`cversion=40200`。
+
+### 7.3 轮询扫码状态 `DimensionalCode/async`
+
+```
+POST <localInfo.asyncURL>&t=<random>
+Cookie: <仅二维码 Cookie 容器>
+Body: qrToken=<qrToken>
+```
+
+响应 `resultCode`：
+
+| resultCode | 含义 | 处理 |
+| --- | --- | --- |
+| `103000200` | 尚未扫码（`errorDesc: "Please to login."` 属正常） | 约 1 秒后继续轮询 |
+| `103000202` | 已扫码，等待手机确认 | 继续轮询（提示“请在手机上确认”） |
+| `103000201` | 二维码过期 | 提示刷新，重新调用 `getqrInfo` |
+| `0` | 已确认 | 进行下一步 |
+
+`resultCode = 0` 时响应字段（实测）：
+
+```json
+{
+  "resultCode": "0",
+  "userID": "80086000134034883",
+  "siteID": "1",
+  "accountType": 2,
+  "code": "<32位授权码>",
+  "userAccount": "176******69"
+}
+```
+
+`opType` 可能不返回（实测该账号未返回），缺省时 `codeRemoteLogin` 不传该字段。
+
+### 7.4 确认登录 `codeRemoteLogin`
+
+```
+POST https://id1.cloud.huawei.com/CAS/IDM_W/ajaxHandler/codeRemoteLogin?reflushCode=<random>&cVersion=UP_CAS_6.26.4.100_blue
+Cookie: <CAS 容器> + hwid_cas_sid=<deviceID>; sid=<deviceID>
+```
+
+表单：
+
+```
+loginUrl=<localInfo.loginUrl>&reqClientType=1&service=<localInfo.service>&loginChannel=1000002
+&lang=zh-cn&appID=com.huawei.hwidweb&userID=<userID>&siteID=<siteID>&accountType=<accountType>
+&code=<code>&qrCode=<content 中的 qRCode>&userAccount=<userAccount>&opType=<opType，如有>
+&clientID=4805300&languageCode=zh-cn&regionCode=cn&hwid_cas_sid=<deviceID>
+&pageToken=<pageToken>&pageTokenKey=<pageTokenKey>
+```
+
+成功响应：
+
+```json
+{
+  "isSuccess": 1,
+  "callbackURL": "https://cloud.huawei.com:443/others/login.action?ticket=1ST-...-cas&siteID=1&countryCode=CN"
+}
+```
+
+失败时返回 `errorCode` / `errorDesc`（如 `10000001` 参数错误、`10000004` 非法操作）；`pageToken` 缺失时会报 `Illegal Operation`。响应 `Set-Cookie` 会写入 CAS SSO Cookie（`CASTGC`、`CASLOGINSITE`、`LOGINACCSITE`、`HuaweiID_CAS_ISCASLOGIN` 等）。
+
+### 7.5 跟随 CAS 回调
+
+```
+GET <callbackURL>            （不自动跟随重定向）
+```
+
+- 响应 `302`，`Location: https://oauth-login.cloud.huawei.com/oauth2/v3/authorize?response_type=code&client_id=4805300&redirect_uri=https%3A%2F%2Fcloud.huawei.com%3A443%2FhomeTransit&access_type=offline&scope=...&lang=`
+- `Set-Cookie`：`loginID`、`token`、`JSESSIONID`、`siteID`、`needActive`（`Domain=cloud.huawei.com`，会被子域 `oauth-login*.cloud.huawei.com` 收到）、`HWWAFSESTIME`、`HWWAFSESID`。
+
+### 7.6 OAuth AJAX 换取授权码
+
+1. `getLoginWay`（authorize 页面所在域）：
+
+```
+POST https://oauth-login.cloud.huawei.com/oauth2/ajax/getLoginWay?reflushCode=<random>
+Headers: fromLoginAuth: false, interfaceVersion: v3, Content-Type: application/x-www-form-urlencoded
+Cookie: <合并后的 Cookie>
+Body: <authorize URL 的 query 字符串，去掉开头的 ?>
+```
+
+响应关键字段：
+
+```json
+{
+  "isSuccess": "true",
+  "loginInteractInfo": {
+    "cas": {
+      "casLoginRedirectUrl": "https://id1.cloud.huawei.com:443/CAS/remoteLogin?service=https%3A%2F%2Foauth-login1.cloud.huawei.com%2Foauth2%2Fv3%2FloginCallback%3F..."
+    }
+  }
+}
+```
+
+2. 跟随 CAS remoteLogin：
+
+```
+GET <casLoginRedirectUrl>    （带 Cookie，不自动跟随）
+→ 302 Location: https://oauth-login1.cloud.huawei.com/oauth2/v3/loginCallback?access_type=...&ticket=ST-...&siteID=1&countryCode=CN
+GET <loginCallback URL>      → 200（OAuth SPA HTML，可忽略 body，保存 Cookie）
+```
+
+3. `login`（loginCallback 所在域）：
+
+```
+POST https://oauth-login1.cloud.huawei.com/oauth2/ajax/login?reflushCode=<random>
+Headers: fromLoginAuth: false, interfaceVersion: v3
+Cookie: <合并后的 Cookie>
+Body: <loginCallback URL 的 query 字符串，去掉开头的 ?>
+```
+
+响应：
+
+```json
+{
+  "isSuccess": "true",
+  "code": "https://cloud.huawei.com:443/homeTransit?...&code=<...>",
+  "confirmReturnType": "0"
+}
+```
+
+`code` 本身就是下一步要跳转的完整 URL（不是裸授权码）。
+
+4. 跟随 `code` URL：
+
+```
+GET <code URL>   → 302 Location: https://cloud.huawei.com/home
+                   Set-Cookie: cplang、needActive、userId（Domain=cloud.huawei.com）
+GET /home        → 200
+                   Set-Cookie: isLogin、CSRFToken
+```
+
+最终会话 Cookie（`cloud.huawei.com`）：`loginID`、`token`、`userId`、`isLogin`、`JSESSIONID`、`siteID`、`needActive`、`cplang`、`CSRFToken`、`HWWAFSESTIME`、`HWWAFSESID` 等。保存会话时应剔除 CAS 专用 Cookie（`CAS_THEME_NAME`、`VERSION_NO`、`CASTGC`、`CASLOGINSITE`、`LOGINACCSITE`、`HuaweiID_CAS_ISCASLOGIN`）。
+
+用上述最终 Cookie 调 `POST https://cloud.huawei.com/notepad/notetag/query` 实测返回 `HTTP 200`、`Result.code = "0"`。
+
+> 说明：`confirmReturnType` 为 `"1"` 时浏览器会弹出二次确认对话框；当前账号实测为 `"0"`，直接返回 code。本仓库原生登录实现遇到其他确认类型/风控错误会以登录失败提示呈现。

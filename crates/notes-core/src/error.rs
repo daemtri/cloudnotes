@@ -14,6 +14,8 @@ pub enum NotesError {
     Api { code: String, desc: String },
     #[error("解析响应失败：{0}")]
     Parse(String),
+    #[error("登录失败：{0}")]
+    Login(String),
 }
 
 impl NotesError {

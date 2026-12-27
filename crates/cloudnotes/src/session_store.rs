@@ -44,10 +44,13 @@ mod tests {
 
     #[test]
     fn credential_store_roundtrip() {
+        // Use an isolated entry so the test never touches the real login state.
+        let entry = keyring::Entry::new("cloudnotes-test", "session").unwrap();
         let session = Session::from_pairs([("loginID", "test-login"), ("token", "test-token")]);
-        save_session(&session);
-        assert_eq!(load_session(), Some(session));
-        clear_session();
-        assert!(load_session().is_none());
+        let raw = serde_json::to_string(&session).unwrap();
+        entry.set_password(&raw).unwrap();
+        let loaded = entry.get_password().unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&loaded).unwrap(), session);
+        let _ = entry.delete_credential();
     }
 }
