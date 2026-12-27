@@ -1358,17 +1358,31 @@ impl NotesView {
         let has_content = !title_value.trim().is_empty() || !body_value.trim().is_empty();
         let can_save = editable && !busy && (is_new || self.dirty) && (has_content || !is_new);
 
-        let status_view = self.status.as_ref().map(|status| {
+        // One status slot next to the action buttons: explicit status (saved,
+        // errors) first, otherwise the unsaved hint when the editor is dirty.
+        let status_view: Option<AnyElement> = if let Some(status) = &self.status {
             let color = match status.kind {
                 StatusKind::Success => cx.theme().success,
                 StatusKind::Error => cx.theme().danger,
             };
-            div()
-                .text_xs()
-                .text_color(color)
-                .child(status.text.clone())
-                .into_any_element()
-        });
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(color)
+                    .child(status.text.clone())
+                    .into_any_element(),
+            )
+        } else if self.dirty {
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child("未保存的更改")
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         let header = h_flex()
             .flex_none()
@@ -1380,24 +1394,12 @@ impl NotesView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                v_flex()
+                div()
                     .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(meta_text),
-                    )
-                    .when(self.dirty, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child("未保存的更改"),
-                        )
-                    }),
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(meta_text),
             )
             .child(
                 h_flex()
