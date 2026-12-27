@@ -1,0 +1,19 @@
+[package]
+name = "cloudnotes"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cloudnotes"
+path = "src/main.rs"
+
+[dependencies]
+cloudnotes-core = { path = "../notes-core" }
+gpui-kit.workspace = true
+gpui-webview.workspace = true
+wry.workspace = true
+cookie.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+keyring.workspace = true
+chrono.workspace = true

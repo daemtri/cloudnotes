@@ -1,0 +1,33 @@
+mod app;
+mod login_view;
+mod notes_view;
+mod session_store;
+
+use app::AppView;
+use gpui_kit::*;
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+
+            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(960.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("云空间备忘录".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                app_id: Some("cloudnotes".to_string()),
+                ..Default::default()
+            };
+
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| AppView::new(window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}
