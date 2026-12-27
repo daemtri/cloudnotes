@@ -1,3 +1,7 @@
+// Release builds are a pure GUI app: don't allocate a console window.
+// Debug builds keep the console so logs remain visible.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod login_view;
 mod notes_view;
