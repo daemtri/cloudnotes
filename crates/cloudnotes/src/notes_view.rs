@@ -4,6 +4,7 @@ use cloudnotes_core::{
     CategoryFilter, CloudNotesClient, NoteDetail, NoteListItem, NoteListPage, NotesError,
     TagCatalog,
 };
+use gpui_kit::assets::IconName as CatalogIconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants},
@@ -18,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
     FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::settings::{self, LayoutState};
@@ -1034,16 +1035,158 @@ impl NotesView {
         cx.notify();
     }
 
+    fn rail_filter_button(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        filter: CategoryFilter,
+        count: usize,
+        icon: Option<CatalogIconName>,
+        monogram: Option<String>,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let tooltip = format!("{}（{}）", filter.title(), count);
+        let filter_for_click = filter;
+        let button = Button::new(id)
+            .ghost()
+            .small()
+            .selected(selected)
+            .when(selected, |this| {
+                this.bg(cx.theme().list_active)
+                    .text_color(cx.theme().foreground)
+            })
+            .tooltip(tooltip.clone())
+            .accessibility_label(tooltip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_category(filter_for_click.clone(), window, cx);
+            }));
+        match (icon, monogram) {
+            (Some(icon), _) => button.icon(icon),
+            (None, Some(text)) => button.child(
+                div()
+                    .size_5()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text),
+            ),
+            _ => button,
+        }
+    }
+
+    fn rail_category_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let selected = &self.selected_category;
+        let mut items: Vec<AnyElement> = Vec::new();
+
+        let all = CategoryFilter::All;
+        items.push(
+            self.rail_filter_button(
+                "rail-all",
+                all.clone(),
+                self.notes.len(),
+                Some(CatalogIconName::List),
+                None,
+                selected == &all,
+                cx,
+            )
+            .into_any_element(),
+        );
+        let favorite = CategoryFilter::Favorite;
+        items.push(
+            self.rail_filter_button(
+                "rail-favorite",
+                favorite.clone(),
+                self.count_matching(&favorite),
+                Some(CatalogIconName::Star),
+                None,
+                selected == &favorite,
+                cx,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            div()
+                .my_1()
+                .w_6()
+                .h(px(1.))
+                .bg(cx.theme().sidebar_border)
+                .into_any_element(),
+        );
+
+        let tag_rows: Vec<(String, CategoryFilter, usize, String)> = self
+            .catalog
+            .sidebar_tags()
+            .into_iter()
+            .map(|tag| {
+                let filter = CategoryFilter::Tag {
+                    uuid: tag.uuid.clone(),
+                    name: tag.display_name.clone(),
+                };
+                let count = self.count_matching(&filter);
+                let name = self.category_name_for_tag(&tag.uuid);
+                let monogram = name
+                    .chars()
+                    .next()
+                    .map(|ch| ch.to_string())
+                    .unwrap_or_else(|| "?".to_string());
+                (tag.guid.clone(), filter, count, monogram)
+            })
+            .collect();
+        for (guid, filter, count, monogram) in tag_rows {
+            let is_selected = match (selected, &filter) {
+                (
+                    CategoryFilter::Tag {
+                        uuid: selected_uuid,
+                        ..
+                    },
+                    CategoryFilter::Tag { uuid, .. },
+                ) => selected_uuid == uuid,
+                _ => false,
+            };
+            items.push(
+                self.rail_filter_button(
+                    format!("rail-tag:{guid}"),
+                    filter,
+                    count,
+                    None,
+                    Some(monogram),
+                    is_selected,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+
+        let uncategorized = CategoryFilter::Uncategorized;
+        items.push(
+            self.rail_filter_button(
+                "rail-uncategorized",
+                uncategorized.clone(),
+                self.count_matching(&uncategorized),
+                Some(CatalogIconName::Inbox),
+                None,
+                selected == &uncategorized,
+                cx,
+            )
+            .into_any_element(),
+        );
+        items
+    }
+
     /// Slim activity rail shown at the far left while the category sidebar is collapsed.
     fn render_sidebar_rail(&self, rem: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let current_theme = self.theme_settings.read(cx).preference();
         let theme_settings = self.theme_settings.clone();
+        let category_items = self.rail_category_items(cx);
         v_flex()
             .flex_none()
             .w(rem * 3.0)
             .h_full()
             .items_center()
-            .justify_between()
             .py_3()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
@@ -1056,6 +1199,18 @@ impl NotesView {
                     .icon(IconName::PanelLeft)
                     .tooltip("展开侧栏")
                     .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(false, cx))),
+            )
+            .child(
+                v_flex()
+                    .id("rail-categories")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .py_2()
+                    .overflow_y_scrollbar()
+                    .children(category_items),
             )
             .child(
                 v_flex()
@@ -1092,7 +1247,7 @@ impl NotesView {
                         Button::new("rail-logout")
                             .ghost()
                             .small()
-                            .icon(gpui_kit::assets::IconName::LogOut)
+                            .icon(CatalogIconName::LogOut)
                             .tooltip("退出登录")
                             .on_click(cx.listener(|_this, _, _, cx| cx.emit(NotesEvent::Logout))),
                     ),
