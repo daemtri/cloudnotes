@@ -9,6 +9,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu, PopupMenuItem},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement,
     spinner::Spinner,
@@ -16,12 +17,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::settings::{self, LayoutState};
-use crate::theme::{ThemeSettings, theme_switcher};
+use crate::theme::{ThemePreference, ThemeSettings, theme_switcher};
 
 gpui_kit::actions!(cloudnotes, [NewNote, SaveNote, RefreshNotes]);
 
@@ -108,6 +109,7 @@ pub struct NotesView {
     theme_settings: Entity<ThemeSettings>,
     panes_state: Entity<ResizableState>,
     initial_layout: LayoutState,
+    sidebar_collapsed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -120,6 +122,7 @@ impl NotesView {
         cx: &mut Context<Self>,
     ) -> Self {
         let initial_layout = settings::load().layout.unwrap_or_default().clamped();
+        let sidebar_collapsed = initial_layout.sidebar_collapsed;
         let window_handle = window.window_handle();
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索笔记"));
@@ -178,6 +181,7 @@ impl NotesView {
             theme_settings,
             panes_state,
             initial_layout,
+            sidebar_collapsed,
             _subscriptions: vec![search_sub, title_sub, body_sub],
         }
     }
@@ -945,23 +949,40 @@ impl NotesView {
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
                     .px_4()
                     .pt_5()
                     .pb_3()
-                    .gap_1()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("云空间备忘录"),
+                        v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("云空间备忘录"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} 条笔记", self.notes.len())),
+                            ),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} 条笔记", self.notes.len())),
+                        Button::new("collapse-sidebar")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelLeftClose)
+                            .tooltip("收起侧栏")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(true, cx)),
+                            ),
                     ),
             )
             .child(
@@ -996,6 +1017,83 @@ impl NotesView {
                             .ghost()
                             .small()
                             .label("退出登录")
+                            .on_click(cx.listener(|_this, _, _, cx| cx.emit(NotesEvent::Logout))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed == collapsed {
+            return;
+        }
+        self.sidebar_collapsed = collapsed;
+        if let Err(error) = settings::set_sidebar_collapsed(collapsed) {
+            eprintln!("保存侧栏状态失败：{error}");
+        }
+        cx.notify();
+    }
+
+    /// Slim activity rail shown at the far left while the category sidebar is collapsed.
+    fn render_sidebar_rail(&self, rem: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let current_theme = self.theme_settings.read(cx).preference();
+        let theme_settings = self.theme_settings.clone();
+        v_flex()
+            .flex_none()
+            .w(rem * 3.0)
+            .h_full()
+            .items_center()
+            .justify_between()
+            .py_3()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(
+                Button::new("expand-sidebar")
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelLeft)
+                    .tooltip("展开侧栏")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(false, cx))),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("rail-theme")
+                            .ghost()
+                            .small()
+                            .icon(current_theme.icon())
+                            .tooltip("切换外观")
+                            .dropdown_menu_with_anchor(
+                                Anchor::BottomLeft,
+                                move |menu, _window, cx| {
+                                    let current = theme_settings.read(cx).preference();
+                                    let mut menu = menu;
+                                    for preference in ThemePreference::ALL {
+                                        let settings = theme_settings.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(preference.label())
+                                                .checked(preference == current)
+                                                .on_click(move |_, window, cx| {
+                                                    settings.update(cx, |settings, cx| {
+                                                        settings.set(preference, window, cx)
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                },
+                            ),
+                    )
+                    .child(
+                        Button::new("rail-logout")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::LogOut)
+                            .tooltip("退出登录")
                             .on_click(cx.listener(|_this, _, _, cx| cx.emit(NotesEvent::Logout))),
                     ),
             )
@@ -1494,6 +1592,12 @@ impl Render for NotesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
         let layout = self.initial_layout;
+        let collapsed = self.sidebar_collapsed;
+        let rail = if collapsed {
+            Some(self.render_sidebar_rail(rem, cx))
+        } else {
+            None
+        };
         div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1502,24 +1606,36 @@ impl Render for NotesView {
             .on_action(cx.listener(Self::on_save_action))
             .on_action(cx.listener(Self::on_refresh_action))
             .child(
-                h_resizable("notes-panes")
-                    .with_state(&self.panes_state)
+                h_flex()
+                    .size_full()
+                    .when_some(rail, |this, rail| this.child(rail))
                     .child(
-                        resizable_panel()
-                            .size(rem * layout.sidebar_rem)
-                            .size_range(
-                                rem * settings::MIN_SIDEBAR_REM..rem * settings::MAX_SIDEBAR_REM,
-                            )
-                            .fixed()
-                            .child(self.render_sidebar(cx)),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(rem * layout.list_rem)
-                            .size_range(rem * settings::MIN_LIST_REM..rem * settings::MAX_LIST_REM)
-                            .child(self.render_list(cx)),
-                    )
-                    .child(resizable_panel().child(self.render_detail(cx))),
+                        div().flex_1().min_w_0().h_full().child(
+                            h_resizable("notes-panes")
+                                .with_state(&self.panes_state)
+                                .child(
+                                    resizable_panel()
+                                        .visible(!collapsed)
+                                        .size(rem * layout.sidebar_rem)
+                                        .size_range(
+                                            rem * settings::MIN_SIDEBAR_REM
+                                                ..rem * settings::MAX_SIDEBAR_REM,
+                                        )
+                                        .fixed()
+                                        .child(self.render_sidebar(cx)),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(rem * layout.list_rem)
+                                        .size_range(
+                                            rem * settings::MIN_LIST_REM
+                                                ..rem * settings::MAX_LIST_REM,
+                                        )
+                                        .child(self.render_list(cx)),
+                                )
+                                .child(resizable_panel().child(self.render_detail(cx))),
+                        ),
+                    ),
             )
     }
 }

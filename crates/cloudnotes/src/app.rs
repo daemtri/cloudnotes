@@ -64,13 +64,14 @@ impl AppView {
             &panes_state,
             window,
             |_this, state, event: &ResizablePanelEvent, window, cx| {
-                if matches!(event, ResizablePanelEvent::Resized) {
-                    if let Some(layout) =
-                        settings::layout_from_sizes(state.read(cx).sizes(), window.rem_size())
-                    {
-                        if let Err(error) = settings::save_layout(layout) {
-                            eprintln!("保存布局设置失败：{error}");
-                        }
+                if !matches!(event, ResizablePanelEvent::Resized) || settings::sidebar_collapsed() {
+                    return;
+                }
+                if let Some(layout) =
+                    settings::layout_from_sizes(state.read(cx).sizes(), window.rem_size())
+                {
+                    if let Err(error) = settings::save_layout(layout) {
+                        eprintln!("保存布局设置失败：{error}");
                     }
                 }
             },
@@ -120,8 +121,11 @@ impl AppView {
         if !window.visibility().is_visible() {
             return;
         }
-        let layout =
-            settings::layout_from_sizes(self.panes_state.read(cx).sizes(), window.rem_size());
+        let layout = if settings::sidebar_collapsed() {
+            None
+        } else {
+            settings::layout_from_sizes(self.panes_state.read(cx).sizes(), window.rem_size())
+        };
         let Some(window_state) = WindowState::from_window_bounds(window.window_bounds()) else {
             return;
         };
@@ -186,7 +190,13 @@ impl AppView {
 }
 
 fn save_state_on_close(window: &mut Window, cx: &mut App, panes_state: &Entity<ResizableState>) {
-    let layout = settings::layout_from_sizes(panes_state.read(cx).sizes(), window.rem_size());
+    // While the sidebar is collapsed the resizable state reports stretched /
+    // zero widths, so keep the last expanded sidebar and list widths instead.
+    let layout = if settings::sidebar_collapsed() {
+        None
+    } else {
+        settings::layout_from_sizes(panes_state.read(cx).sizes(), window.rem_size())
+    };
     let window_state = if window.visibility().is_visible() {
         WindowState::from_window_bounds(window.window_bounds())
     } else {

@@ -60,6 +60,8 @@ impl WindowState {
 pub struct LayoutState {
     pub sidebar_rem: f32,
     pub list_rem: f32,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for LayoutState {
@@ -67,6 +69,7 @@ impl Default for LayoutState {
         Self {
             sidebar_rem: DEFAULT_SIDEBAR_REM,
             list_rem: DEFAULT_LIST_REM,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -86,6 +89,7 @@ impl LayoutState {
         Self {
             sidebar_rem,
             list_rem,
+            sidebar_collapsed: self.sidebar_collapsed,
         }
     }
 }
@@ -177,6 +181,27 @@ pub fn save_layout(layout: LayoutState) -> io::Result<()> {
     update(|settings| settings.layout = Some(layout))
 }
 
+/// Whether the leftmost category sidebar is currently collapsed into a rail.
+pub fn sidebar_collapsed() -> bool {
+    load()
+        .layout
+        .map(|layout| layout.sidebar_collapsed)
+        .unwrap_or(false)
+}
+
+pub fn set_sidebar_collapsed(collapsed: bool) -> io::Result<()> {
+    let path = settings_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "无法确定配置目录"))?;
+    set_sidebar_collapsed_at(&path, collapsed)
+}
+
+pub fn set_sidebar_collapsed_at(path: &Path, collapsed: bool) -> io::Result<()> {
+    update_at(path, |settings| {
+        let layout = settings.layout.get_or_insert_with(LayoutState::default);
+        layout.sidebar_collapsed = collapsed;
+    })
+}
+
 pub fn save_window_and_layout(window: &WindowState, layout: Option<LayoutState>) -> io::Result<()> {
     update(|settings| {
         settings.window = Some(window.clone());
@@ -220,6 +245,7 @@ pub fn layout_from_sizes(sizes: &[Pixels], rem_size: Pixels) -> Option<LayoutSta
         LayoutState {
             sidebar_rem: sidebar / rem,
             list_rem: list / rem,
+            sidebar_collapsed: false,
         }
         .clamped(),
     )
@@ -304,7 +330,8 @@ mod tests {
             LayoutState::default(),
             LayoutState {
                 sidebar_rem: DEFAULT_SIDEBAR_REM,
-                list_rem: DEFAULT_LIST_REM
+                list_rem: DEFAULT_LIST_REM,
+                sidebar_collapsed: false,
             }
         );
 
@@ -316,6 +343,7 @@ mod tests {
             layout: Some(LayoutState {
                 sidebar_rem: 14.5,
                 list_rem: 22.0,
+                sidebar_collapsed: true,
             }),
         };
         save_to(&path, &settings).unwrap();
@@ -407,6 +435,73 @@ mod tests {
             Some(LayoutState {
                 sidebar_rem: 14.0,
                 list_rem: 22.0,
+                sidebar_collapsed: false,
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_layout_without_collapsed_flag_defaults_to_expanded() {
+        let dir = temp_path("legacy-layout");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            "{\"layout\":{\"sidebar_rem\":14.0,\"list_rem\":21.0}}",
+        )
+        .unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(
+            loaded.layout,
+            Some(LayoutState {
+                sidebar_rem: 14.0,
+                list_rem: 21.0,
+                sidebar_collapsed: false,
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn set_sidebar_collapsed_preserves_widths() {
+        let dir = temp_path("collapsed");
+        let path = dir.join("settings.json");
+        let layout = LayoutState {
+            sidebar_rem: 14.0,
+            list_rem: 21.0,
+            sidebar_collapsed: false,
+        };
+        save_to(
+            &path,
+            &AppSettings {
+                theme: ThemePreference::Dark,
+                window: Some(sample_window()),
+                layout: Some(layout),
+            },
+        )
+        .unwrap();
+
+        set_sidebar_collapsed_at(&path, true).unwrap();
+        let collapsed = load_from(&path);
+        assert_eq!(collapsed.theme, ThemePreference::Dark);
+        assert_eq!(collapsed.window, Some(sample_window()));
+        assert_eq!(
+            collapsed.layout,
+            Some(LayoutState {
+                sidebar_rem: 14.0,
+                list_rem: 21.0,
+                sidebar_collapsed: true,
+            })
+        );
+
+        set_sidebar_collapsed_at(&path, false).unwrap();
+        assert_eq!(
+            load_from(&path).layout,
+            Some(LayoutState {
+                sidebar_rem: 14.0,
+                list_rem: 21.0,
+                sidebar_collapsed: false,
             })
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -421,6 +516,7 @@ mod tests {
         let layout = LayoutState {
             sidebar_rem: 14.0,
             list_rem: 21.0,
+            sidebar_collapsed: false,
         };
         update_at(&path, |settings| settings.layout = Some(layout)).unwrap();
         update_at(&path, |settings| settings.window = Some(sample_window())).unwrap();
@@ -503,6 +599,7 @@ mod tests {
             Some(LayoutState {
                 sidebar_rem: 14.0,
                 list_rem: 21.0,
+                sidebar_collapsed: false,
             })
         );
         assert!(layout_from_sizes(&[px(224.0)], rem).is_none());
@@ -514,6 +611,7 @@ mod tests {
             Some(LayoutState {
                 sidebar_rem: MAX_SIDEBAR_REM,
                 list_rem: MAX_LIST_REM,
+                sidebar_collapsed: false,
             })
         );
         assert_eq!(
@@ -521,6 +619,7 @@ mod tests {
             Some(LayoutState {
                 sidebar_rem: MIN_SIDEBAR_REM,
                 list_rem: MIN_LIST_REM,
+                sidebar_collapsed: false,
             })
         );
     }
@@ -530,18 +629,21 @@ mod tests {
         assert_eq!(
             LayoutState {
                 sidebar_rem: 5.0,
-                list_rem: 100.0
+                list_rem: 100.0,
+                sidebar_collapsed: true,
             }
             .clamped(),
             LayoutState {
                 sidebar_rem: MIN_SIDEBAR_REM,
-                list_rem: MAX_LIST_REM
+                list_rem: MAX_LIST_REM,
+                sidebar_collapsed: true,
             }
         );
         assert_eq!(
             LayoutState {
                 sidebar_rem: f32::NAN,
-                list_rem: f32::INFINITY
+                list_rem: f32::INFINITY,
+                sidebar_collapsed: false,
             }
             .clamped(),
             LayoutState::default()
@@ -549,6 +651,7 @@ mod tests {
         let normal = LayoutState {
             sidebar_rem: 14.0,
             list_rem: 21.0,
+            sidebar_collapsed: true,
         };
         assert_eq!(normal.clamped(), normal);
     }
