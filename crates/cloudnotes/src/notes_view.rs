@@ -1040,14 +1040,13 @@ impl NotesView {
         id: impl Into<gpui_kit::ElementId>,
         filter: CategoryFilter,
         count: usize,
-        icon: Option<CatalogIconName>,
-        monogram: Option<String>,
+        icon: CatalogIconName,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         let tooltip = format!("{}（{}）", filter.title(), count);
         let filter_for_click = filter;
-        let button = Button::new(id)
+        Button::new(id)
             .ghost()
             .small()
             .selected(selected)
@@ -1055,27 +1054,12 @@ impl NotesView {
                 this.bg(cx.theme().list_active)
                     .text_color(cx.theme().foreground)
             })
+            .icon(icon)
             .tooltip(tooltip.clone())
             .accessibility_label(tooltip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_category(filter_for_click.clone(), window, cx);
-            }));
-        match (icon, monogram) {
-            (Some(icon), _) => button.icon(icon),
-            (None, Some(text)) => button.child(
-                div()
-                    .size_5()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text),
-            ),
-            _ => button,
-        }
+            }))
     }
 
     fn rail_category_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1088,8 +1072,7 @@ impl NotesView {
                 "rail-all",
                 all.clone(),
                 self.notes.len(),
-                Some(CatalogIconName::List),
-                None,
+                CatalogIconName::List,
                 selected == &all,
                 cx,
             )
@@ -1101,8 +1084,7 @@ impl NotesView {
                 "rail-favorite",
                 favorite.clone(),
                 self.count_matching(&favorite),
-                Some(CatalogIconName::Star),
-                None,
+                CatalogIconName::Star,
                 selected == &favorite,
                 cx,
             )
@@ -1117,7 +1099,7 @@ impl NotesView {
                 .into_any_element(),
         );
 
-        let tag_rows: Vec<(String, CategoryFilter, usize, String)> = self
+        let tag_rows: Vec<(String, CategoryFilter, usize, CatalogIconName)> = self
             .catalog
             .sidebar_tags()
             .into_iter()
@@ -1128,15 +1110,10 @@ impl NotesView {
                 };
                 let count = self.count_matching(&filter);
                 let name = self.category_name_for_tag(&tag.uuid);
-                let monogram = name
-                    .chars()
-                    .next()
-                    .map(|ch| ch.to_string())
-                    .unwrap_or_else(|| "?".to_string());
-                (tag.guid.clone(), filter, count, monogram)
+                (tag.guid.clone(), filter, count, category_icon(&name))
             })
             .collect();
-        for (guid, filter, count, monogram) in tag_rows {
+        for (guid, filter, count, icon) in tag_rows {
             let is_selected = match (selected, &filter) {
                 (
                     CategoryFilter::Tag {
@@ -1152,8 +1129,7 @@ impl NotesView {
                     format!("rail-tag:{guid}"),
                     filter,
                     count,
-                    None,
-                    Some(monogram),
+                    icon,
                     is_selected,
                     cx,
                 )
@@ -1167,8 +1143,7 @@ impl NotesView {
                 "rail-uncategorized",
                 uncategorized.clone(),
                 self.count_matching(&uncategorized),
-                Some(CatalogIconName::Inbox),
-                None,
+                CatalogIconName::Inbox,
                 selected == &uncategorized,
                 cx,
             )
@@ -1802,6 +1777,58 @@ fn editor_text_changed(current: &str, next: &str) -> bool {
     current != next
 }
 
+/// Pick a fitting rail icon for a category name, falling back to a folder.
+fn category_icon(name: &str) -> CatalogIconName {
+    let lower = name.to_lowercase();
+    let has = |keys: &[&str]| {
+        keys.iter()
+            .any(|key| name.contains(key) || lower.contains(key))
+    };
+    if has(&["工作", "办公", "项目", "work", "job", "office", "project"]) {
+        CatalogIconName::Briefcase
+    } else if has(&["生活", "日常", "life"]) {
+        CatalogIconName::Coffee
+    } else if has(&["个人", "personal"]) {
+        CatalogIconName::User
+    } else if has(&["旅游", "旅行", "出行", "travel", "trip"]) {
+        CatalogIconName::Plane
+    } else if has(&["通话", "电话", "call", "phone"]) {
+        CatalogIconName::Phone
+    } else if has(&["购物", "shopping"]) {
+        CatalogIconName::ShoppingCart
+    } else if has(&["学习", "教育", "课程", "study", "school", "course"]) {
+        CatalogIconName::GraduationCap
+    } else if has(&["读书", "阅读", "book", "read"]) {
+        CatalogIconName::BookOpen
+    } else if has(&["健康", "运动", "健身", "health", "fitness", "sport"]) {
+        CatalogIconName::HeartPulse
+    } else if has(&["财务", "记账", "账单", "理财", "finance", "money", "bill"]) {
+        CatalogIconName::Wallet
+    } else if has(&["灵感", "创意", "想法", "idea"]) {
+        CatalogIconName::Lightbulb
+    } else if has(&["待办", "任务", "todo", "task"]) {
+        CatalogIconName::ListChecks
+    } else if has(&["会议", "meeting"]) {
+        CatalogIconName::Users
+    } else if has(&["家庭", "家人", "family", "home"]) {
+        CatalogIconName::House
+    } else if has(&["音乐", "music"]) {
+        CatalogIconName::Music
+    } else if has(&["电影", "影视", "movie", "film"]) {
+        CatalogIconName::Film
+    } else if has(&["美食", "餐饮", "food", "meal"]) {
+        CatalogIconName::Utensils
+    } else if has(&["日记", "日志", "diary", "journal"]) {
+        CatalogIconName::NotebookPen
+    } else if has(&["代码", "开发", "编程", "code", "dev"]) {
+        CatalogIconName::Code
+    } else if has(&["密码", "账号", "账户", "password", "account"]) {
+        CatalogIconName::KeyRound
+    } else {
+        CatalogIconName::FolderClosed
+    }
+}
+
 fn loading_state(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     v_flex()
         .size_full()
@@ -1891,11 +1918,30 @@ fn error_state(
 
 #[cfg(test)]
 mod tests {
-    use super::editor_text_changed;
+    use super::{category_icon, editor_text_changed};
 
     #[test]
     fn editor_text_changed_skips_identical_save_round_trip() {
         assert!(!editor_text_changed("标题\n正文", "标题\n正文"));
         assert!(editor_text_changed("标题\n正文", "标题\n正文（已修改）"));
+    }
+
+    #[test]
+    fn category_icons_cover_common_categories() {
+        let cases = [
+            ("工作", "icons/briefcase.svg"),
+            ("生活", "icons/coffee.svg"),
+            ("个人", "icons/user.svg"),
+            ("旅游", "icons/plane.svg"),
+            ("通话摘要", "icons/phone.svg"),
+            ("购物", "icons/shopping-cart.svg"),
+            ("学习计划", "icons/graduation-cap.svg"),
+            ("财务", "icons/wallet.svg"),
+            ("自定义分类", "icons/folder-closed.svg"),
+            ("Work", "icons/briefcase.svg"),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(category_icon(name).path().as_ref(), expected, "{name}");
+        }
     }
 }
