@@ -446,10 +446,19 @@ impl NotesView {
     fn apply_detail(&mut self, detail: NoteDetail, window: &mut Window, cx: &mut Context<Self>) {
         let title = detail.view.title.clone();
         let body = detail.view.body.clone();
-        self.title_input
-            .update(cx, |state, cx| state.set_value(title, window, cx));
-        self.body_input
-            .update(cx, |state, cx| state.set_value(body, window, cx));
+        // set_value resets the caret/selection to 0..0 and clears undo history.
+        // After a save the text coming back from the server already matches the
+        // editors, so only overwrite an editor when its text really changed.
+        let current_title = self.title_input.read(cx).value().to_string();
+        if editor_text_changed(&current_title, &title) {
+            self.title_input
+                .update(cx, |state, cx| state.set_value(title, window, cx));
+        }
+        let current_body = self.body_input.read(cx).value().to_string();
+        if editor_text_changed(&current_body, &body) {
+            self.body_input
+                .update(cx, |state, cx| state.set_value(body, window, cx));
+        }
         self.selected_guid = Some(detail.guid.clone());
         self.detail = DetailState::Ready(detail);
         self.dirty = false;
@@ -1513,6 +1522,13 @@ impl Render for NotesView {
     }
 }
 
+/// `InputState::set_value` / `TextareaState::set_value` reset the caret to
+/// `0..0` and clear undo history, so an editor should only be overwritten when
+/// the incoming text differs from what it already shows.
+fn editor_text_changed(current: &str, next: &str) -> bool {
+    current != next
+}
+
 fn loading_state(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     v_flex()
         .size_full()
@@ -1598,4 +1614,15 @@ fn error_state(
         )
         .when_some(action, |this, button| this.child(button))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::editor_text_changed;
+
+    #[test]
+    fn editor_text_changed_skips_identical_save_round_trip() {
+        assert!(!editor_text_changed("标题\n正文", "标题\n正文"));
+        assert!(editor_text_changed("标题\n正文", "标题\n正文（已修改）"));
+    }
 }
