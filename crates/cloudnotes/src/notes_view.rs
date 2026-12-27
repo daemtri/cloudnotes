@@ -859,6 +859,7 @@ impl NotesView {
                 self.sidebar_row(
                     "sidebar-all",
                     CategoryFilter::All,
+                    CatalogIconName::List,
                     "全部笔记".to_string(),
                     self.notes.len(),
                     selected == CategoryFilter::All,
@@ -871,6 +872,7 @@ impl NotesView {
                 self.sidebar_row(
                     "sidebar-favorite",
                     favorite.clone(),
+                    CatalogIconName::Star,
                     "我的收藏".to_string(),
                     self.count_matching(&favorite),
                     selected == favorite,
@@ -916,11 +918,14 @@ impl NotesView {
                     &selected,
                     CategoryFilter::Tag { uuid: selected_uuid, .. } if selected_uuid == &uuid
                 );
+                let label = self.category_name_for_tag(&uuid);
+                let icon = category_icon(&label);
                 rows.push(
                     self.sidebar_row(
                         format!("sidebar-tag:{guid}"),
                         filter,
-                        self.category_name_for_tag(&uuid),
+                        icon,
+                        label,
                         count,
                         is_selected,
                         cx,
@@ -933,6 +938,7 @@ impl NotesView {
                 self.sidebar_row(
                     "sidebar-uncategorized",
                     uncategorized.clone(),
+                    CatalogIconName::Inbox,
                     "未分类".to_string(),
                     self.count_matching(&uncategorized),
                     selected == uncategorized,
@@ -1048,7 +1054,7 @@ impl NotesView {
         let filter_for_click = filter;
         Button::new(id)
             .ghost()
-            .small()
+            .large()
             .selected(selected)
             .when(selected, |this| {
                 this.bg(cx.theme().list_active)
@@ -1170,7 +1176,7 @@ impl NotesView {
             .child(
                 Button::new("expand-sidebar")
                     .ghost()
-                    .small()
+                    .large()
                     .icon(IconName::PanelLeft)
                     .tooltip("展开侧栏")
                     .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(false, cx))),
@@ -1194,7 +1200,7 @@ impl NotesView {
                     .child(
                         Button::new("rail-theme")
                             .ghost()
-                            .small()
+                            .large()
                             .icon(current_theme.icon())
                             .tooltip("切换外观")
                             .dropdown_menu_with_anchor(
@@ -1221,7 +1227,7 @@ impl NotesView {
                     .child(
                         Button::new("rail-logout")
                             .ghost()
-                            .small()
+                            .large()
                             .icon(CatalogIconName::LogOut)
                             .tooltip("退出登录")
                             .on_click(cx.listener(|_this, _, _, cx| cx.emit(NotesEvent::Logout))),
@@ -1234,6 +1240,7 @@ impl NotesView {
         &self,
         id: impl Into<gpui_kit::ElementId>,
         filter: CategoryFilter,
+        icon: CatalogIconName,
         label: String,
         count: usize,
         selected: bool,
@@ -1271,16 +1278,23 @@ impl NotesView {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
+                        h_flex()
                             .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(label),
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(icon).small().flex_none().text_color(text_color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(label),
+                            ),
                     )
                     .child(
                         div()
