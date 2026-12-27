@@ -6,13 +6,14 @@ mod app;
 mod login_view;
 mod notes_view;
 mod session_store;
+mod theme;
 
 use app::AppView;
 use gpui_kit::*;
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
 
