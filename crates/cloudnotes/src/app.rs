@@ -9,6 +9,7 @@ use gpui_kit::{
 use crate::login_view::{LoginEvent, LoginView};
 use crate::notes_view::{NewNote, NotesEvent, NotesView, RefreshNotes, SaveNote};
 use crate::session_store;
+use crate::theme::ThemeSettings;
 use gpui_kit::KeyBinding;
 
 enum Screen {
@@ -20,29 +21,32 @@ enum Screen {
 /// view and the notes workspace.
 pub struct AppView {
     screen: Screen,
+    theme_settings: Entity<ThemeSettings>,
     _subscriptions: Vec<Subscription>,
+    _appearance_subscription: Subscription,
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme_settings = cx.new(|cx| ThemeSettings::new(window, cx));
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewNote, Some("CloudNotes")),
             KeyBinding::new("ctrl-s", SaveNote, Some("CloudNotes")),
             KeyBinding::new("ctrl-r", RefreshNotes, Some("CloudNotes")),
         ]);
         let (screen, subscription) = match session_store::load_session() {
-            Some(session) => {
-                let (screen, subscription) = create_notes_screen(session, window, cx);
-                (screen, subscription)
-            }
-            None => {
-                let (screen, subscription) = create_login_screen(None, window, cx);
-                (screen, subscription)
-            }
+            Some(session) => create_notes_screen(session, theme_settings.clone(), window, cx),
+            None => create_login_screen(None, theme_settings.clone(), window, cx),
         };
+        let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            this.theme_settings
+                .update(cx, |settings, cx| settings.sync_with_system(window, cx));
+        });
         Self {
             screen,
+            theme_settings,
             _subscriptions: vec![subscription],
+            _appearance_subscription: appearance_subscription,
         }
     }
 
@@ -70,7 +74,7 @@ impl AppView {
     fn enter_notes(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         session_store::save_session(&session);
         let client = Arc::new(CloudNotesClient::new(session));
-        let notes = cx.new(|cx| NotesView::new(client, window, cx));
+        let notes = cx.new(|cx| NotesView::new(client, self.theme_settings.clone(), window, cx));
         let subscription = cx.subscribe_in(
             &notes,
             window,
@@ -85,7 +89,8 @@ impl AppView {
     }
 
     fn show_login(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let (screen, subscription) = create_login_screen(message, window, cx);
+        let (screen, subscription) =
+            create_login_screen(message, self.theme_settings.clone(), window, cx);
         self.screen = screen;
         self._subscriptions = vec![subscription];
         cx.notify();
@@ -94,10 +99,11 @@ impl AppView {
 
 fn create_login_screen(
     message: Option<String>,
+    theme_settings: Entity<ThemeSettings>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> (Screen, Subscription) {
-    let login = cx.new(|cx| LoginView::new(window, cx, message));
+    let login = cx.new(|cx| LoginView::new(window, cx, theme_settings, message));
     let subscription = cx.subscribe_in(
         &login,
         window,
@@ -111,11 +117,12 @@ fn create_login_screen(
 
 fn create_notes_screen(
     session: Session,
+    theme_settings: Entity<ThemeSettings>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> (Screen, Subscription) {
     let client = Arc::new(CloudNotesClient::new(session));
-    let notes = cx.new(|cx| NotesView::new(client, window, cx));
+    let notes = cx.new(|cx| NotesView::new(client, theme_settings, window, cx));
     let subscription = cx.subscribe_in(
         &notes,
         window,

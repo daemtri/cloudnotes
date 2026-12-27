@@ -101,11 +101,8 @@ pub fn save_to(path: &Path, preference: ThemePreference) -> io::Result<()> {
 }
 
 fn apply_preference(preference: ThemePreference, window: &mut Window, cx: &mut App) {
-    match preference {
-        ThemePreference::Light => Theme::change(ThemeMode::Light, Some(window), cx),
-        ThemePreference::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
-        ThemePreference::System => Theme::sync_system_appearance(Some(window), cx),
-    }
+    let mode = preference.resolve(window.appearance());
+    Theme::change(mode, Some(window), cx);
     sync_titlebar(window, Theme::global(cx).is_dark());
 }
 

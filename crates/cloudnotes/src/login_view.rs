@@ -10,9 +10,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Task, Window, black, div, prelude::FluentBuilder as _, px, white,
+    Anchor, AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window, black, div,
+    prelude::FluentBuilder as _, px, white,
 };
+
+use crate::theme::{ThemeSettings, theme_switcher};
 
 pub enum LoginEvent {
     Authenticated(Session),
@@ -62,19 +65,26 @@ pub struct LoginView {
     state: LoginState,
     error: Option<SharedString>,
     message: Option<SharedString>,
+    theme_settings: Entity<ThemeSettings>,
     task: Option<Task<()>>,
 }
 
 impl EventEmitter<LoginEvent> for LoginView {}
 
 impl LoginView {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>, message: Option<String>) -> Self {
+    pub fn new(
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+        theme_settings: Entity<ThemeSettings>,
+        message: Option<String>,
+    ) -> Self {
         Self {
             flow: Arc::new(Mutex::new(QrLoginFlow::new())),
             qr: None,
             state: LoginState::Starting,
             error: None,
             message: message.map(Into::into),
+            theme_settings,
             task: None,
         }
     }
@@ -374,6 +384,7 @@ impl LoginView {
 impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .relative()
             .size_full()
             .items_center()
             .justify_center()
@@ -381,6 +392,12 @@ impl Render for LoginView {
             .px_8()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(div().absolute().top_4().right_4().child(theme_switcher(
+                "login-theme",
+                &self.theme_settings,
+                Anchor::TopRight,
+                cx,
+            )))
             .child(
                 v_flex()
                     .items_center()

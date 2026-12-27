@@ -15,10 +15,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
+    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
+
+use crate::theme::{ThemeSettings, theme_switcher};
 
 gpui_kit::actions!(cloudnotes, [NewNote, SaveNote, RefreshNotes]);
 
@@ -102,11 +104,17 @@ pub struct NotesView {
     saving: bool,
     deleting: bool,
     status: Option<Status>,
+    theme_settings: Entity<ThemeSettings>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl NotesView {
-    pub fn new(client: Arc<CloudNotesClient>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: Arc<CloudNotesClient>,
+        theme_settings: Entity<ThemeSettings>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let window_handle = window.window_handle();
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索笔记"));
@@ -162,6 +170,7 @@ impl NotesView {
             saving: false,
             deleting: false,
             status: None,
+            theme_settings,
             _subscriptions: vec![search_sub, title_sub, body_sub],
         }
     }
@@ -952,11 +961,20 @@ impl NotesView {
                 ),
             )
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .p_3()
                     .border_t_1()
                     .border_color(cx.theme().sidebar_border)
+                    .child(theme_switcher(
+                        "sidebar-theme",
+                        &self.theme_settings,
+                        Anchor::BottomLeft,
+                        cx,
+                    ))
                     .child(
                         Button::new("logout")
                             .ghost()
