@@ -940,8 +940,10 @@ dependencies = [
  "gpui-kit",
  "keyring",
  "qrcode",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
