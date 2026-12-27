@@ -18,10 +18,15 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
 
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            let saved_window = settings::load().window;
+            let restored = settings::restore_window(saved_window.as_ref(), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(640.))),
+                window_bounds: Some(restored.bounds),
+                display_id: restored.display_id,
+                window_min_size: Some(size(
+                    px(settings::MIN_WINDOW_WIDTH),
+                    px(settings::MIN_WINDOW_HEIGHT),
+                )),
                 titlebar: Some(TitlebarOptions {
                     title: Some("云空间备忘录".into()),
                     appears_transparent: false,
