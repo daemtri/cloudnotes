@@ -71,6 +71,7 @@ Referer: https://cloud.huawei.com/home
 - 响应拦截器：如果响应头有 `csrftoken`，就更新本地 `shareToken` 和 `CSRFToken` Cookie。
 - 实测：`note/create`、`note/update`、`note/delete`、`note/hardDeleteNote` 的响应头都带新的 `csrftoken`，并带 `Set-Cookie: CSRFToken=...`。
 - 客户端必须：读响应头 `csrftoken`（大小写不敏感）→ 更新 CookieJar 中 `CSRFToken` 和 `shareToken` → 下一请求使用新值。
+- 若写请求返回 **HTTP 200 且响应体为空、无 `csrftoken` 头**，说明当前 `CSRFToken` 已失效（例如重启后仍使用上次登录时的旧值）。`GET https://cloud.huawei.com/home`（带当前 Cookie）会返回新的 `csrftoken` 响应头和 `Set-Cookie: CSRFToken=...`，更新后重试原请求即可成功（`CloudNotesClient` 已自动处理一次刷新重试）。
 
 ### 1.4 traceId
 

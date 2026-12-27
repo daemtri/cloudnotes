@@ -41,6 +41,7 @@ struct Snapshot {
 pub struct CloudNotesClient {
     agent: ureq::Agent,
     state: Mutex<ClientState>,
+    base_url: String,
 }
 
 impl CloudNotesClient {
@@ -63,6 +64,7 @@ impl CloudNotesClient {
                 discard_list: Vec::new(),
                 device_id,
             }),
+            base_url: BASE_URL.to_string(),
         }
     }
 
@@ -95,6 +97,78 @@ impl CloudNotesClient {
     }
 
     fn post(&self, path: &str, body: Value) -> Result<Value, NotesError> {
+        let mut refreshed_csrf = false;
+        loop {
+            let (header_csrf, set_cookies, text) = self.send_post(path, &body)?;
+            self.absorb_response_state(header_csrf, &set_cookies);
+            // A stale CSRFToken makes write endpoints answer HTTP 200 with an
+            // empty body. Fetch a fresh token from /home and retry once.
+            if text.trim().is_empty() && !refreshed_csrf {
+                refreshed_csrf = true;
+                self.refresh_csrf()?;
+                continue;
+            }
+            let json: Value = serde_json::from_str(&text).map_err(|_| {
+                let preview: String = text.chars().take(160).collect();
+                NotesError::Parse(format!("响应不是有效 JSON：{preview}"))
+            })?;
+            self.absorb_json_state(&json);
+            check_api_result(&json)?;
+            return Ok(json);
+        }
+    }
+
+    /// The server rotates `CSRFToken` on writes and rejects stale tokens with
+    /// an empty HTTP 200; loading `/home` hands out a fresh token.
+    fn refresh_csrf(&self) -> Result<(), NotesError> {
+        let snapshot = self.snapshot()?;
+        let response = match self
+            .agent
+            .get(&format!("{}/home", self.base_url))
+            .set(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .set("Cookie", &snapshot.session.cookie_header())
+            .set("User-Agent", USER_AGENT)
+            .set("DNT", "1")
+            .call()
+        {
+            Ok(response) => response,
+            Err(ureq::Error::Status(401, _)) => return Err(NotesError::AuthExpired),
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(NotesError::Transport(format!(
+                    "刷新登录令牌失败（HTTP {status}）"
+                )));
+            }
+            Err(error) => return Err(NotesError::Transport(error.to_string())),
+        };
+        let header_csrf = response.header("csrftoken").map(str::to_string);
+        let set_cookies: Vec<String> = response
+            .all("set-cookie")
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let _ = response.into_string();
+        self.absorb_response_state(header_csrf, &set_cookies);
+        let has_token = self
+            .state
+            .lock()
+            .map(|state| state.session.csrf_token().is_some())
+            .unwrap_or(false);
+        if !has_token {
+            return Err(NotesError::Transport(
+                "刷新登录令牌失败：响应未包含 csrftoken".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn send_post(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<(Option<String>, Vec<String>, String), NotesError> {
         let snapshot = self.snapshot()?;
         let device_id = self
             .state
@@ -105,7 +179,7 @@ impl CloudNotesClient {
 
         let mut request = self
             .agent
-            .post(&format!("{BASE_URL}{path}"))
+            .post(&format!("{}{path}", self.base_url))
             .set("Content-Type", "application/json;charset=UTF-8")
             .set("Accept", "application/json, text/plain, */*")
             .set("Cache-Control", "no-cache")
@@ -130,7 +204,7 @@ impl CloudNotesClient {
             request = request.set("userId", user_id);
         }
 
-        let response = match request.send_json(&body) {
+        let response = match request.send_json(body) {
             Ok(response) => response,
             Err(ureq::Error::Status(401, _)) => return Err(NotesError::AuthExpired),
             Err(ureq::Error::Status(status, response)) => {
@@ -157,18 +231,22 @@ impl CloudNotesClient {
         let text = response
             .into_string()
             .map_err(|error| NotesError::Transport(error.to_string()))?;
-        let json: Value = serde_json::from_str(&text).map_err(|_| {
-            let preview: String = text.chars().take(160).collect();
-            NotesError::Parse(format!("响应不是有效 JSON：{preview}"))
-        })?;
+        Ok((header_csrf, set_cookies, text))
+    }
 
+    fn absorb_response_state(&self, header_csrf: Option<String>, set_cookies: &[String]) {
         if let Ok(mut state) = self.state.lock() {
-            for cookie in &set_cookies {
+            for cookie in set_cookies {
                 state.session.apply_set_cookie(cookie);
             }
             if let Some(csrf) = header_csrf {
                 state.session.update_csrf(&csrf);
             }
+        }
+    }
+
+    fn absorb_json_state(&self, json: &Value) {
+        if let Ok(mut state) = self.state.lock() {
             if let Some(cursor) = json.get("startCursor").and_then(Value::as_str) {
                 if !cursor.is_empty() {
                     state.start_cursor = cursor.to_string();
@@ -187,9 +265,6 @@ impl CloudNotesClient {
                 state.discard_list = list.clone();
             }
         }
-
-        check_api_result(&json)?;
-        Ok(json)
     }
 
     /// `/notepad/notetag/query`
@@ -404,6 +479,172 @@ fn check_api_result(json: &Value) -> Result<(), NotesError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
+    #[derive(Debug)]
+    struct TestRequest {
+        method: String,
+        path: String,
+        headers: Vec<(String, String)>,
+    }
+
+    impl TestRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    fn spawn_test_server(responses: Vec<String>) -> (String, mpsc::Receiver<TestRequest>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for (stream, response) in listener.incoming().zip(responses) {
+                let Ok(stream) = stream else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let mut parts = request_line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().unwrap_or_default().to_string();
+                let mut headers = Vec::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() {
+                        break;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':') {
+                        let key = key.trim().to_string();
+                        let value = value.trim().to_string();
+                        if key.eq_ignore_ascii_case("content-length") {
+                            content_length = value.parse().unwrap_or(0);
+                        }
+                        headers.push((key, value));
+                    }
+                }
+                if content_length > 0 {
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                }
+                let _ = sender.send(TestRequest {
+                    method,
+                    path,
+                    headers,
+                });
+                let mut stream = stream;
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), receiver)
+    }
+
+    fn empty_response() -> String {
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+    }
+
+    fn home_response() -> String {
+        let body = "<html></html>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: CSRFToken=fresh-token; Path=/\r\ncsrftoken: fresh-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn json_response(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn test_client(base_url: String, csrf: &str) -> CloudNotesClient {
+        let mut client = CloudNotesClient::new(Session::from_pairs([
+            ("loginID", "login"),
+            ("token", "token"),
+            ("CSRFToken", csrf),
+        ]));
+        client.base_url = base_url;
+        client
+    }
+
+    #[test]
+    fn stale_csrf_empty_response_refreshes_and_retries() {
+        let (base_url, requests) = spawn_test_server(vec![
+            empty_response(),
+            home_response(),
+            json_response("{\"Result\":{\"code\":\"0\",\"desc\":\"success\"},\"value\":42}"),
+        ]);
+        let client = test_client(base_url, "stale-token");
+
+        let json = client
+            .post("/notepad/note/create", json!({"hello": "world"}))
+            .unwrap();
+        assert_eq!(json["value"], 42);
+
+        let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let second = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let third = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.method, "POST");
+        assert_eq!(first.header("CSRFToken"), Some("stale-token"));
+        assert_eq!(second.method, "GET");
+        assert_eq!(second.path, "/home");
+        assert_eq!(third.method, "POST");
+        assert_eq!(third.path, "/notepad/note/create");
+        assert_eq!(third.header("CSRFToken"), Some("fresh-token"));
+        assert!(requests.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn valid_json_response_does_not_refresh_csrf() {
+        let (base_url, requests) = spawn_test_server(vec![json_response(
+            "{\"Result\":{\"code\":\"0\",\"desc\":\"success\"},\"value\":1}",
+        )]);
+        let client = test_client(base_url, "stale-token");
+
+        let json = client.post("/notepad/notetag/query", json!({})).unwrap();
+        assert_eq!(json["value"], 1);
+
+        let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.method, "POST");
+        assert_eq!(first.header("CSRFToken"), Some("stale-token"));
+        assert!(requests.recv_timeout(Duration::from_millis(150)).is_err());
+    }
+
+    #[test]
+    fn empty_response_retries_csrf_refresh_only_once() {
+        let (base_url, requests) =
+            spawn_test_server(vec![empty_response(), home_response(), empty_response()]);
+        let client = test_client(base_url, "stale-token");
+
+        let error = client.post("/notepad/note/create", json!({})).unwrap_err();
+        assert!(matches!(error, NotesError::Parse(_)), "got {error:?}");
+
+        let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let second = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let third = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.method, "POST");
+        assert_eq!(second.method, "GET");
+        assert_eq!(second.path, "/home");
+        assert_eq!(third.method, "POST");
+        assert_eq!(third.header("CSRFToken"), Some("fresh-token"));
+        assert!(requests.recv_timeout(Duration::from_millis(100)).is_err());
+    }
 
     #[test]
     fn result_codes_map_to_errors() {
