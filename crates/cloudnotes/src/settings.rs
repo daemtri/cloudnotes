@@ -216,10 +216,13 @@ pub fn layout_from_sizes(sizes: &[Pixels], rem_size: Pixels) -> Option<LayoutSta
     if !sidebar.is_finite() || !list.is_finite() || sidebar <= 0.0 || list <= 0.0 {
         return None;
     }
-    Some(LayoutState {
-        sidebar_rem: sidebar / rem,
-        list_rem: list / rem,
-    })
+    Some(
+        LayoutState {
+            sidebar_rem: sidebar / rem,
+            list_rem: list / rem,
+        }
+        .clamped(),
+    )
 }
 
 pub fn restore_window(saved: Option<&WindowState>, cx: &App) -> RestoredWindow {
@@ -506,6 +509,20 @@ mod tests {
         assert!(layout_from_sizes(&[px(f32::NAN), px(100.0)], rem).is_none());
         assert!(layout_from_sizes(&[px(0.0), px(100.0)], rem).is_none());
         assert!(layout_from_sizes(&sizes, px(0.0)).is_none());
+        assert_eq!(
+            layout_from_sizes(&[px(400.0), px(1000.0)], rem),
+            Some(LayoutState {
+                sidebar_rem: MAX_SIDEBAR_REM,
+                list_rem: MAX_LIST_REM,
+            })
+        );
+        assert_eq!(
+            layout_from_sizes(&[px(16.0), px(16.0)], rem),
+            Some(LayoutState {
+                sidebar_rem: MIN_SIDEBAR_REM,
+                list_rem: MIN_LIST_REM,
+            })
+        );
     }
 
     #[test]

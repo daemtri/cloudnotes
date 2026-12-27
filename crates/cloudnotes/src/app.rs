@@ -1,6 +1,8 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use cloudnotes_core::{CloudNotesClient, Session};
+use gpui_kit::component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Window, div,
@@ -9,6 +11,7 @@ use gpui_kit::{
 use crate::login_view::{LoginEvent, LoginView};
 use crate::notes_view::{NewNote, NotesEvent, NotesView, RefreshNotes, SaveNote};
 use crate::session_store;
+use crate::settings::{self, LayoutState, WindowState};
 use crate::theme::ThemeSettings;
 use gpui_kit::KeyBinding;
 
@@ -22,31 +25,113 @@ enum Screen {
 pub struct AppView {
     screen: Screen,
     theme_settings: Entity<ThemeSettings>,
+    panes_state: Entity<ResizableState>,
+    save_seq: u64,
+    pending_window: Option<WindowState>,
+    pending_layout: Option<LayoutState>,
     _subscriptions: Vec<Subscription>,
     _appearance_subscription: Subscription,
+    _bounds_subscription: Subscription,
+    _panes_subscription: Subscription,
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme_settings = cx.new(|cx| ThemeSettings::new(window, cx));
+        let panes_state = cx.new(|_| ResizableState::default());
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewNote, Some("CloudNotes")),
             KeyBinding::new("ctrl-s", SaveNote, Some("CloudNotes")),
             KeyBinding::new("ctrl-r", RefreshNotes, Some("CloudNotes")),
         ]);
         let (screen, subscription) = match session_store::load_session() {
-            Some(session) => create_notes_screen(session, theme_settings.clone(), window, cx),
+            Some(session) => create_notes_screen(
+                session,
+                theme_settings.clone(),
+                panes_state.clone(),
+                window,
+                cx,
+            ),
             None => create_login_screen(None, theme_settings.clone(), window, cx),
         };
         let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
             this.theme_settings
                 .update(cx, |settings, cx| settings.sync_with_system(window, cx));
         });
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.on_window_bounds_changed(window, cx);
+        });
+        let panes_subscription = cx.subscribe_in(
+            &panes_state,
+            window,
+            |_this, state, event: &ResizablePanelEvent, window, cx| {
+                if matches!(event, ResizablePanelEvent::Resized) {
+                    if let Some(layout) =
+                        settings::layout_from_sizes(state.read(cx).sizes(), window.rem_size())
+                    {
+                        if let Err(error) = settings::save_layout(layout) {
+                            eprintln!("保存布局设置失败：{error}");
+                        }
+                    }
+                }
+            },
+        );
+        let panes_for_close = panes_state.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(window_state) = WindowState::from_window_bounds(window.window_bounds()) {
+                let layout = settings::layout_from_sizes(
+                    panes_for_close.read(cx).sizes(),
+                    window.rem_size(),
+                );
+                if let Err(error) = settings::save_window_and_layout(&window_state, layout) {
+                    eprintln!("保存窗口设置失败：{error}");
+                }
+            }
+            true
+        });
         Self {
             screen,
             theme_settings,
+            panes_state,
+            save_seq: 0,
+            pending_window: None,
+            pending_layout: None,
             _subscriptions: vec![subscription],
             _appearance_subscription: appearance_subscription,
+            _bounds_subscription: bounds_subscription,
+            _panes_subscription: panes_subscription,
+        }
+    }
+
+    fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(window_state) = WindowState::from_window_bounds(window.window_bounds()) else {
+            return;
+        };
+        self.pending_layout =
+            settings::layout_from_sizes(self.panes_state.read(cx).sizes(), window.rem_size());
+        self.pending_window = Some(window_state);
+        self.save_seq = self.save_seq.wrapping_add(1);
+        let seq = self.save_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, _cx| {
+                if this.save_seq == seq {
+                    this.flush_pending_state();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn flush_pending_state(&mut self) {
+        let Some(window) = self.pending_window.take() else {
+            return;
+        };
+        let layout = self.pending_layout.take();
+        if let Err(error) = settings::save_window_and_layout(&window, layout) {
+            eprintln!("保存窗口设置失败：{error}");
         }
     }
 
@@ -74,7 +159,15 @@ impl AppView {
     fn enter_notes(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         session_store::save_session(&session);
         let client = Arc::new(CloudNotesClient::new(session));
-        let notes = cx.new(|cx| NotesView::new(client, self.theme_settings.clone(), window, cx));
+        let notes = cx.new(|cx| {
+            NotesView::new(
+                client,
+                self.theme_settings.clone(),
+                self.panes_state.clone(),
+                window,
+                cx,
+            )
+        });
         let subscription = cx.subscribe_in(
             &notes,
             window,
@@ -118,11 +211,12 @@ fn create_login_screen(
 fn create_notes_screen(
     session: Session,
     theme_settings: Entity<ThemeSettings>,
+    panes_state: Entity<ResizableState>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> (Screen, Subscription) {
     let client = Arc::new(CloudNotesClient::new(session));
-    let notes = cx.new(|cx| NotesView::new(client, theme_settings, window, cx));
+    let notes = cx.new(|cx| NotesView::new(client, theme_settings, panes_state, window, cx));
     let subscription = cx.subscribe_in(
         &notes,
         window,

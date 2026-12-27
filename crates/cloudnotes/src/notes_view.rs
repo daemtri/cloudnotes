@@ -9,7 +9,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    resizable::{h_resizable, resizable_panel},
+    resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement,
     spinner::Spinner,
     v_flex,
@@ -20,6 +20,7 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
+use crate::settings::{self, LayoutState};
 use crate::theme::{ThemeSettings, theme_switcher};
 
 gpui_kit::actions!(cloudnotes, [NewNote, SaveNote, RefreshNotes]);
@@ -105,6 +106,8 @@ pub struct NotesView {
     deleting: bool,
     status: Option<Status>,
     theme_settings: Entity<ThemeSettings>,
+    panes_state: Entity<ResizableState>,
+    initial_layout: LayoutState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,9 +115,11 @@ impl NotesView {
     pub fn new(
         client: Arc<CloudNotesClient>,
         theme_settings: Entity<ThemeSettings>,
+        panes_state: Entity<ResizableState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_layout = settings::load().layout.unwrap_or_default().clamped();
         let window_handle = window.window_handle();
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索笔记"));
@@ -171,6 +176,8 @@ impl NotesView {
             deleting: false,
             status: None,
             theme_settings,
+            panes_state,
+            initial_layout,
             _subscriptions: vec![search_sub, title_sub, body_sub],
         }
     }
@@ -1475,6 +1482,7 @@ impl NotesView {
 impl Render for NotesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
+        let layout = self.initial_layout;
         div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1484,17 +1492,20 @@ impl Render for NotesView {
             .on_action(cx.listener(Self::on_refresh_action))
             .child(
                 h_resizable("notes-panes")
+                    .with_state(&self.panes_state)
                     .child(
                         resizable_panel()
-                            .size(rem * 13.0)
-                            .size_range(rem * 11.0..rem * 16.0)
+                            .size(rem * layout.sidebar_rem)
+                            .size_range(
+                                rem * settings::MIN_SIDEBAR_REM..rem * settings::MAX_SIDEBAR_REM,
+                            )
                             .fixed()
                             .child(self.render_sidebar(cx)),
                     )
                     .child(
                         resizable_panel()
-                            .size(rem * 20.0)
-                            .size_range(rem * 15.0..rem * 27.0)
+                            .size(rem * layout.list_rem)
+                            .size_range(rem * settings::MIN_LIST_REM..rem * settings::MAX_LIST_REM)
                             .child(self.render_list(cx)),
                     )
                     .child(resizable_panel().child(self.render_detail(cx))),
