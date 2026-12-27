@@ -6,6 +6,7 @@ mod app;
 mod login_view;
 mod notes_view;
 mod session_store;
+mod settings;
 mod theme;
 
 use app::AppView;

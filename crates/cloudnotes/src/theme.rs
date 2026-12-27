@@ -1,6 +1,3 @@
-use std::io;
-use std::path::{Path, PathBuf};
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::{
@@ -12,6 +9,8 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, ElementId, Entity, IntoElement, Window, WindowAppearance,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::settings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,56 +47,6 @@ impl ThemePreference {
             Self::System => ThemeMode::from(system),
         }
     }
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct SettingsFile {
-    #[serde(default)]
-    theme: ThemePreference,
-}
-
-/// `%APPDATA%\cloudnotes\settings.json`, with XDG/HOME fallbacks.
-pub fn settings_path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("cloudnotes").join("settings.json"))
-}
-
-pub fn load_preference() -> ThemePreference {
-    settings_path()
-        .map(|path| load_from(&path))
-        .unwrap_or_default()
-}
-
-/// Missing, unreadable or malformed settings fall back to following the system.
-pub fn load_from(path: &Path) -> ThemePreference {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return ThemePreference::default();
-    };
-    serde_json::from_str::<SettingsFile>(&text)
-        .map(|settings| settings.theme)
-        .unwrap_or_default()
-}
-
-pub fn save_preference(preference: ThemePreference) -> io::Result<()> {
-    let path = settings_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "无法确定配置目录"))?;
-    save_to(&path, preference)
-}
-
-pub fn save_to(path: &Path, preference: ThemePreference) -> io::Result<()> {
-    let Some(parent) = path.parent() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "配置路径缺少父目录",
-        ));
-    };
-    std::fs::create_dir_all(parent)?;
-    let settings = SettingsFile { theme: preference };
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
-    std::fs::write(path, format!("{text}\n"))
 }
 
 fn apply_preference(preference: ThemePreference, window: &mut Window, cx: &mut App) {
@@ -139,7 +88,7 @@ pub struct ThemeSettings {
 
 impl ThemeSettings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let preference = load_preference();
+        let preference = settings::load().theme;
         apply_preference(preference, window, cx);
         Self { preference }
     }
@@ -155,7 +104,7 @@ impl ThemeSettings {
         cx: &mut Context<Self>,
     ) {
         self.preference = preference;
-        if let Err(error) = save_preference(preference) {
+        if let Err(error) = settings::save_theme(preference) {
             eprintln!("保存主题设置失败：{error}");
         }
         apply_preference(preference, window, cx);
@@ -211,18 +160,6 @@ pub fn theme_switcher(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "cloudnotes-theme-{}-{nanos}-{name}",
-            std::process::id()
-        ))
-    }
 
     #[test]
     fn default_is_system_and_labels_match() {
@@ -246,49 +183,6 @@ mod tests {
                 preference
             );
         }
-    }
-
-    #[test]
-    fn invalid_or_missing_settings_fall_back_to_system() {
-        let missing = temp_path("missing.json");
-        assert_eq!(load_from(&missing), ThemePreference::System);
-
-        let dir = temp_path("invalid-dir");
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, content) in [
-            ("bad.json", "not json"),
-            ("unknown.json", "{\"theme\":\"purple\"}"),
-            ("wrong-type.json", "{\"theme\": 3}"),
-            ("empty.json", ""),
-            ("no-theme.json", "{}"),
-        ] {
-            let file = dir.join(name);
-            std::fs::write(&file, content).unwrap();
-            assert_eq!(load_from(&file), ThemePreference::System, "{name}");
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn save_and_load_roundtrip() {
-        let dir = temp_path("roundtrip");
-        let path = dir.join("nested").join("settings.json");
-        for preference in ThemePreference::ALL {
-            save_to(&path, preference).unwrap();
-            assert_eq!(load_from(&path), preference);
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(text.contains("\"theme\""));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn save_to_a_path_under_a_file_fails() {
-        let blocker = temp_path("blocker");
-        std::fs::write(&blocker, "x").unwrap();
-        let target = blocker.join("settings.json");
-        assert!(save_to(&target, ThemePreference::Dark).is_err());
-        std::fs::remove_file(&blocker).unwrap();
     }
 
     #[test]
