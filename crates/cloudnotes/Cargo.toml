@@ -2,6 +2,7 @@
 name = "cloudnotes"
 version.workspace = true
 edition.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "cloudnotes"
@@ -19,3 +20,6 @@ chrono.workspace = true
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true
 windows-sys.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
